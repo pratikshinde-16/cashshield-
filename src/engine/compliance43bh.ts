@@ -1,4 +1,10 @@
 import {
+  MSMED_APPROACHING_WARNING_DAYS,
+  MSMED_LIMIT_NO_AGREEMENT_DAYS,
+  MSMED_LIMIT_WITH_AGREEMENT_DAYS,
+  MSMED_SECTION_16_RBI_MULTIPLIER,
+} from './constants.ts';
+import {
   addDays,
   diffDays,
   formatDisplayDate,
@@ -14,6 +20,13 @@ import type {
   UdyamCategory,
 } from './types.ts';
 
+/**
+ * Checks whether an enterprise Udyam classification qualifies for Income Tax Act
+ * Section 43B(h) protection (strictly Micro and Small enterprises).
+ *
+ * @param category - Udyam registration category.
+ * @returns True for micro or small enterprises; false otherwise.
+ */
 export function isUdyamEligibleFor43bh(category: UdyamCategory): boolean {
   return category === 'micro' || category === 'small';
 }
@@ -22,6 +35,11 @@ export function isUdyamEligibleFor43bh(category: UdyamCategory): boolean {
  * Computes MSMED Act Section 15 statutory credit limit:
  * - With written agreement: min(contractedDays, 45)
  * - Without written agreement: strictly 15 days
+ *
+ * @param invoiceDate - Invoice issuance date (YYYY-MM-DD).
+ * @param dueDate - Contracted invoice due date (YYYY-MM-DD).
+ * @param hasWrittenAgreement - Whether a written credit agreement exists.
+ * @returns Statutory payment window in days.
  */
 export function computeStatutoryLimitDays(
   invoiceDate: string,
@@ -29,16 +47,21 @@ export function computeStatutoryLimitDays(
   hasWrittenAgreement: boolean
 ): number {
   if (!hasWrittenAgreement) {
-    return 15;
+    return MSMED_LIMIT_NO_AGREEMENT_DAYS;
   }
   const contractedDays = Math.max(0, diffDays(invoiceDate, dueDate));
-  return Math.min(contractedDays, 45);
+  return Math.min(contractedDays, MSMED_LIMIT_WITH_AGREEMENT_DAYS);
 }
 
 /**
  * Computes statutory due date under MSMED Act Section 15:
  * - Written agreement: min(dueDate, invoiceDate + 45 days)
  * - No written agreement: invoiceDate + 15 days
+ *
+ * @param invoiceDate - Invoice issuance date (YYYY-MM-DD).
+ * @param dueDate - Contracted invoice due date (YYYY-MM-DD).
+ * @param hasWrittenAgreement - Whether a written credit agreement exists.
+ * @returns Statutory due date and effective statutory limit days.
  */
 export function computeStatutoryDueDate(
   invoiceDate: string,
@@ -47,8 +70,8 @@ export function computeStatutoryDueDate(
 ): { statutoryDueDate: string; statutoryLimitDays: number } {
   if (!hasWrittenAgreement) {
     return {
-      statutoryDueDate: addDays(invoiceDate, 15),
-      statutoryLimitDays: 15,
+      statutoryDueDate: addDays(invoiceDate, MSMED_LIMIT_NO_AGREEMENT_DAYS),
+      statutoryLimitDays: MSMED_LIMIT_NO_AGREEMENT_DAYS,
     };
   }
   const limitDays = computeStatutoryLimitDays(invoiceDate, dueDate, true);
@@ -61,6 +84,11 @@ export function computeStatutoryDueDate(
 /**
  * MSMED Act Section 16 monthly compounded interest at 3 × RBI Bank Rate:
  * Interest = P * ((1 + r / 12)^(overdueDays / 30) - 1)
+ *
+ * @param principalAmount - Overdue principal amount in INR.
+ * @param overdueDays - Days past the Section 15 statutory limit.
+ * @param rbiBankRatePercent - Applicable RBI Bank Rate (%).
+ * @returns Rounded statutory compound interest accrued in INR.
  */
 export function computeSection16Interest(
   principalAmount: number,
@@ -70,7 +98,8 @@ export function computeSection16Interest(
   if (principalAmount <= 0 || overdueDays <= 0 || rbiBankRatePercent <= 0) {
     return 0;
   }
-  const annualRate = (3 * rbiBankRatePercent) / 100;
+  const annualRate =
+    (MSMED_SECTION_16_RBI_MULTIPLIER * rbiBankRatePercent) / 100;
   const compoundFactor = Math.pow(1 + annualRate / 12, overdueDays / 30) - 1;
   return Math.max(0, Math.round(principalAmount * compoundFactor));
 }
@@ -147,7 +176,7 @@ function buildMessages(params: {
     `Dear ${contact}, from ${params.businessName} (Udyam-registered ${udyamLabel} Enterprise): Invoice ${params.invoiceId} (${amtText}, dated ${invDateText}) has a ${params.statutoryLimitDays}-day statutory limit ending ${statDueText} under MSMED Act Sec 15 & Income Tax Act Sec 43B(h). Timely clearance prevents Sec 43B(h) tax disallowance and Sec 16 compound interest (${params.annualStatutoryRatePercent.toFixed(2)}% p.a.; current exposure: ${interestText}). Kindly confirm remittance.`;
 
   const formalEmailSubject = `MSME Section 43B(h) Compliance Notice: Invoice ${params.invoiceId} (${amtText})`;
-  const formalEmailBody = `Dear ${contact},\n\nAs an Udyam-registered ${udyamLabel} Enterprise, we wish to bring Invoice ${params.invoiceId} (dated ${invDateText}, value ${amtText}) to your immediate attention for statutory compliance.\n\nUnder Section 15 of the MSMED Act, 2006 and Section 43B(h) of the Income Tax Act, 1961, payments to Micro and Small enterprises must be settled within ${params.statutoryLimitDays} days (statutory due date: ${statDueText}).\n\nNon-settlement within the statutory window exposes the buyer to:\n1. Disallowance of the expenditure deduction for the financial year under Section 43B(h) until actual payment.\n2. Statutory compound interest at 3x the RBI Bank Rate (${params.annualStatutoryRatePercent.toFixed(2)}% p.a.) under Section 16 of the MSMED Act (accrued statutory interest to date: ${interestText}).\n\nTo avoid tax disallowance and statutory interest exposure, kindly arrange payment at the earliest and share the UTR reference.\n\nSincerely,\n${params.businessName}`;
+  const formalEmailBody = `Dear ${contact},\n\nAs an Udyam-registered ${udyamLabel} Enterprise, we wish to bring Invoice ${params.invoiceId} (dated ${invDateText}, value ${amtText}) to your immediate attention for statutory compliance.\n\nUnder Section 15 of the MSMED Act, 2006 and Section 43B(h) of the Income Tax Act, 1961, payments to Micro and Small enterprises must be settled within ${params.statutoryLimitDays} days (statutory due date: ${statDueText}).\n\nNon-settlement within the statutory window exposes the buyer to:\n1. Disallowance of the expenditure deduction for the financial year under Section 43B(h) until actual payment.\n2. Statutory compound interest at ${MSMED_SECTION_16_RBI_MULTIPLIER}x the RBI Bank Rate (${params.annualStatutoryRatePercent.toFixed(2)}% p.a.) under Section 16 of the MSMED Act (accrued statutory interest to date: ${interestText}).\n\nTo avoid tax disallowance and statutory interest exposure, kindly arrange payment at the earliest and share the UTR reference.\n\nSincerely,\n${params.businessName}`;
 
   return {
     polite: {
@@ -171,11 +200,21 @@ function buildMessages(params: {
   };
 }
 
+/**
+ * Evaluates all unpaid invoices against MSMED Act Sections 15–16 and Income Tax
+ * Act Section 43B(h) eligibility rules, computing statutory windows, compound
+ * interest exposure, and ready-to-copy WhatsApp/Email follow-up templates.
+ *
+ * @param state - Complete business ledger state.
+ * @returns Statutory compliance summary and sorted per-invoice reports.
+ */
 export function analyzeCompliance43bh(state: LedgerState): ComplianceAnalysisResult {
   const { business, buyers, invoices } = state;
   const isEligible = isUdyamEligibleFor43bh(business.udyamCategory);
   const annualStatutoryRatePercent = Number(
-    (3 * Math.max(0, business.rbiBankRatePercent)).toFixed(2)
+    (
+      MSMED_SECTION_16_RBI_MULTIPLIER * Math.max(0, business.rbiBankRatePercent)
+    ).toFixed(2)
   );
 
   const buyerMap = new Map<string, Buyer>();
@@ -215,7 +254,7 @@ export function analyzeCompliance43bh(state: LedgerState): ComplianceAnalysisRes
       riskStatus = 'breached';
       breachedCount += 1;
       totalBreachedAmount += Math.max(0, Math.round(inv.totalAmount));
-    } else if (daysUntilStatutoryLimit <= 7) {
+    } else if (daysUntilStatutoryLimit <= MSMED_APPROACHING_WARNING_DAYS) {
       riskStatus = 'approaching_7d';
       approachingCount += 1;
     }
@@ -265,7 +304,6 @@ export function analyzeCompliance43bh(state: LedgerState): ComplianceAnalysisRes
     });
   }
 
-  // Sort by statutory urgency (most overdue first, then fewest days remaining)
   reports.sort((a, b) => a.daysUntilStatutoryLimit - b.daysUntilStatutoryLimit);
 
   const eligibilityHeadline = isEligible
@@ -273,7 +311,7 @@ export function analyzeCompliance43bh(state: LedgerState): ComplianceAnalysisRes
     : `Not Covered Under Section 43B(h) (${business.udyamCategory === 'medium' ? 'Medium Enterprise' : 'Unregistered'})`;
 
   const eligibilityNotice = isEligible
-    ? `Your enterprise qualifies for Income Tax Act Section 43B(h) & MSMED Act Sections 15–16 protection. Buyers must pay within 15 days (no written agreement) or max 45 days (written agreement), or face tax deduction disallowance and ${annualStatutoryRatePercent}% p.a. compound interest.`
+    ? `Your enterprise qualifies for Income Tax Act Section 43B(h) & MSMED Act Sections 15–16 protection. Buyers must pay within ${MSMED_LIMIT_NO_AGREEMENT_DAYS} days (no written agreement) or max ${MSMED_LIMIT_WITH_AGREEMENT_DAYS} days (written agreement), or face tax deduction disallowance and ${annualStatutoryRatePercent}% p.a. compound interest.`
     : `Section 43B(h) applies strictly to Udyam-registered Micro and Small enterprises. Medium enterprises and unregistered entities cannot issue formal Section 43B(h) tax-disallowance notices, though Polite and Firm commercial reminders remain available.`;
 
   return {
@@ -290,6 +328,12 @@ export function analyzeCompliance43bh(state: LedgerState): ComplianceAnalysisRes
   };
 }
 
+/**
+ * Returns the permitted follow-up message tones based on Section 43B(h) eligibility.
+ *
+ * @param isEligible - True when the business is Udyam Micro or Small.
+ * @returns Array of available message tones.
+ */
 export function getAvailableMessageTones(isEligible: boolean): MessageTone[] {
   return isEligible ? ['polite', 'firm', 'formal_43bh'] : ['polite', 'firm'];
 }

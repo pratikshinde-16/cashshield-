@@ -1,4 +1,10 @@
 import {
+  FORECAST_HORIZON_DAYS,
+  GST_REMITTANCE_DAY_OF_MONTH,
+  MAX_BILL_DEFER_DAYS,
+  NON_DEFERRABLE_BILL_CATEGORIES,
+} from './constants.ts';
+import {
   addDays,
   addMonthsClamped,
   diffDays,
@@ -20,17 +26,18 @@ import type {
   ScheduledBillOccurrence,
 } from './types.ts';
 
-export const FORECAST_HORIZON_DAYS = 60;
+export { FORECAST_HORIZON_DAYS };
 
-export const NON_DEFERRABLE_CATEGORIES: ReadonlySet<BillCategory> = new Set([
-  'payroll',
-  'rent',
-  'emi',
-  'tax',
-]);
+export const NON_DEFERRABLE_CATEGORIES: ReadonlySet<BillCategory> = new Set(
+  NON_DEFERRABLE_BILL_CATEGORIES
+);
 
 /**
  * Hard guardrail: payroll, EMI, rent, and tax bills can never be deferred.
+ * Clamps maxDeferDays between 0 and MAX_BILL_DEFER_DAYS for deferrable bills.
+ *
+ * @param bill - Raw bill entry to normalize.
+ * @returns Sanitized bill with strict non-deferrable guardrails enforced.
  */
 export function enforceBillDeferability(bill: Bill): Bill {
   if (NON_DEFERRABLE_CATEGORIES.has(bill.category)) {
@@ -41,7 +48,7 @@ export function enforceBillDeferability(bill: Bill): Bill {
     };
   }
   const safeMaxDays = bill.isDeferrable
-    ? Math.max(0, Math.min(90, Math.round(bill.maxDeferDays)))
+    ? Math.max(0, Math.min(MAX_BILL_DEFER_DAYS, Math.round(bill.maxDeferDays)))
     : 0;
   return {
     ...bill,
@@ -53,6 +60,11 @@ export function enforceBillDeferability(bill: Bill): Bill {
 /**
  * Expands one-off and recurring monthly bills into concrete occurrences within
  * [referenceDate, referenceDate + horizonDays]. Clamps day-of-month safely.
+ *
+ * @param bills - Array of ledger bills.
+ * @param referenceDate - Forecast start date (YYYY-MM-DD).
+ * @param horizonDays - Projection window length in days (default 60).
+ * @returns Chronologically sorted bill occurrences inside the horizon.
  */
 export function expandBillsForHorizon(
   bills: Bill[],
@@ -133,6 +145,12 @@ export function expandBillsForHorizon(
  * Computes Net GST payable on every 20th of a calendar month inside the
  * 60-day horizon: Output GST (from invoices dated in the preceding month)
  * minus monthly Input Tax Credit (clamped >= 0).
+ *
+ * @param invoices - Ledger invoices used to compute preceding-month output GST.
+ * @param business - Business profile containing monthly Input Tax Credit.
+ * @param referenceDate - Forecast start date (YYYY-MM-DD).
+ * @param horizonDays - Projection window length in days (default 60).
+ * @returns Array of monthly GSTR-3B events falling in the horizon.
  */
 export function computeNetGstOutflows(
   invoices: Invoice[],
@@ -146,7 +164,7 @@ export function computeNetGstOutflows(
   for (let dayIndex = 0; dayIndex <= horizonDays; dayIndex += 1) {
     const date = addDays(referenceDate, dayIndex);
     const parsed = parseIsoDate(date);
-    if (!parsed || parsed.day !== 20) {
+    if (!parsed || parsed.day !== GST_REMITTANCE_DAY_OF_MONTH) {
       continue;
     }
 
@@ -183,6 +201,15 @@ export function computeNetGstOutflows(
   return gstEvents;
 }
 
+/**
+ * Computes the realistic expected collection date and day index of an invoice
+ * after adding the buyer's trailing average delay days.
+ *
+ * @param invoice - Target invoice.
+ * @param avgDelayDays - Buyer's trailing average delay in days.
+ * @param referenceDate - Forecast start date (YYYY-MM-DD).
+ * @returns Realistic collection date and relative dayIndex.
+ */
 export function getInvoiceRealisticDate(
   invoice: Invoice,
   avgDelayDays: number,
@@ -199,6 +226,14 @@ export function getInvoiceRealisticDate(
   };
 }
 
+/**
+ * Computes the nominal expected collection date and day index of an invoice
+ * based solely on its due date.
+ *
+ * @param invoice - Target invoice.
+ * @param referenceDate - Forecast start date (YYYY-MM-DD).
+ * @returns Expected collection date and relative dayIndex.
+ */
 export function getInvoiceExpectedDate(
   invoice: Invoice,
   referenceDate: string
@@ -213,6 +248,14 @@ export function getInvoiceExpectedDate(
   };
 }
 
+/**
+ * Inspects daily cash projections to locate the lowest balance, first negative
+ * cash crunch, first safety buffer breach, and overall liquidity status.
+ *
+ * @param daily - 61-day daily projection series.
+ * @param safetyBuffer - Minimum desired cash cushion in INR.
+ * @returns Structured cash crunch and buffer breach metrics.
+ */
 export function detectCashCrunch(
   daily: DailyProjectionPoint[],
   safetyBuffer: number
@@ -295,6 +338,9 @@ export function detectCashCrunch(
 /**
  * Generates the complete deterministic 61-day (Day 0..60) cash forecast
  * comparing Expected (due-date) vs Realistic (buyer-delay-adjusted) cash flows.
+ *
+ * @param state - Complete validated business ledger state.
+ * @returns Full 61-day forecast result including crunch analysis and GST hits.
  */
 export function runCashForecast(state: LedgerState): ForecastResult {
   const { business, buyers, invoices, bills } = state;

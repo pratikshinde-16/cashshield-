@@ -1,3 +1,12 @@
+import {
+  BUYER_GRADE_A_MAX_DAYS,
+  BUYER_GRADE_B_MAX_DAYS,
+  BUYER_GRADE_C_MAX_DAYS,
+  CONCENTRATION_ELEVATED_THRESHOLD_PERCENT,
+  CONCENTRATION_HIGH_THRESHOLD_PERCENT,
+  MSMED_LIMIT_NO_AGREEMENT_DAYS,
+  MSMED_LIMIT_WITH_AGREEMENT_DAYS,
+} from './constants.ts';
 import { formatCompactINR, formatDisplayDate } from './formatters.ts';
 import { getInvoiceExpectedDate } from './forecast.ts';
 import type {
@@ -9,23 +18,37 @@ import type {
   RiskAnalysisResult,
 } from './types.ts';
 
+/**
+ * Classifies a buyer's trailing average payment delay into credit grades A–D.
+ *
+ * @param avgDelayDays - Buyer's trailing average payment delay in days.
+ * @returns Credit grade (A–D) and descriptive reliability label.
+ */
 export function gradeBuyerDelay(avgDelayDays: number): {
   grade: BuyerGrade;
   label: string;
 } {
   const days = Math.max(0, Math.round(avgDelayDays));
-  if (days <= 5) {
+  if (days <= BUYER_GRADE_A_MAX_DAYS) {
     return { grade: 'A', label: 'Reliable' };
   }
-  if (days <= 15) {
+  if (days <= BUYER_GRADE_B_MAX_DAYS) {
     return { grade: 'B', label: 'Moderate' };
   }
-  if (days <= 30) {
+  if (days <= BUYER_GRADE_C_MAX_DAYS) {
     return { grade: 'C', label: 'Slow Payer' };
   }
   return { grade: 'D', label: 'Chronic Late Payer' };
 }
 
+/**
+ * Computes per-buyer receivable exposure, concentration risk thresholds (>=40%),
+ * Grade C/D exposure, and a plain-English executive risk summary.
+ *
+ * @param state - Complete business ledger state.
+ * @param forecast - Computed 60-day cash forecast.
+ * @returns Comprehensive buyer risk and concentration analysis.
+ */
 export function analyzeBuyerRisk(
   state: LedgerState,
   forecast: ForecastResult
@@ -79,7 +102,9 @@ export function analyzeBuyerRisk(
       avgDelayDays: buyer.avgDelayDays,
       lastThreeDelays: buyer.lastThreeDelays,
       hasWrittenAgreement: buyer.hasWrittenAgreement,
-      creditTermsLabel: buyer.hasWrittenAgreement ? '45d (Written)' : '15d (No Agreement)',
+      creditTermsLabel: buyer.hasWrittenAgreement
+        ? `${MSMED_LIMIT_WITH_AGREEMENT_DAYS}d (Written)`
+        : `${MSMED_LIMIT_NO_AGREEMENT_DAYS}d (No Agreement)`,
       grade,
       gradeLabel: label,
       unpaidExposure,
@@ -118,13 +143,13 @@ export function analyzeBuyerRisk(
   let concentrationWarning: string | null = null;
 
   if (topBuyer && topBuyer.unpaidExposure > 0) {
-    if (topBuyer.sharePercent >= 40) {
+    if (topBuyer.sharePercent >= CONCENTRATION_HIGH_THRESHOLD_PERCENT) {
       const isRiskyGrade = topBuyer.grade === 'C' || topBuyer.grade === 'D';
       concentrationLevel = isRiskyGrade ? 'critical' : 'high';
       concentrationWarning = isRiskyGrade
         ? `Critical Concentration Risk: ${topBuyer.buyerName} (Grade ${topBuyer.grade}, avg +${topBuyer.avgDelayDays}d late) holds ${topBuyer.sharePercent.toFixed(1)}% (${formatCompactINR(topBuyer.unpaidExposure)}) of your unpaid receivables.`
         : `High Concentration Risk: ${topBuyer.buyerName} accounts for ${topBuyer.sharePercent.toFixed(1)}% (${formatCompactINR(topBuyer.unpaidExposure)}) of total open receivables.`;
-    } else if (topBuyer.sharePercent >= 30) {
+    } else if (topBuyer.sharePercent >= CONCENTRATION_ELEVATED_THRESHOLD_PERCENT) {
       concentrationLevel = 'elevated';
     }
   }
@@ -150,6 +175,17 @@ export function analyzeBuyerRisk(
   };
 }
 
+/**
+ * Generates an actionable, plain-English survival summary tailored to the
+ * forecast status (crunch, buffer breach, or healthy) and key buyers.
+ *
+ * @param forecast - Computed 60-day cash forecast.
+ * @param safetyBuffer - Business safety buffer threshold in INR.
+ * @param topBuyer - Buyer with highest open receivable share.
+ * @param topDelayedBuyer - Buyer with longest average payment delay.
+ * @param estimatedNetSavings - Optional rescue net savings in INR.
+ * @returns Concise executive summary sentence.
+ */
 export function generatePlainEnglishSummary(
   forecast: ForecastResult,
   safetyBuffer: number,

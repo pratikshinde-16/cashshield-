@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import {
   Activity,
   Database,
@@ -20,19 +20,19 @@ const TABS: Array<{
     id: 'radar',
     label: 'Cash Radar',
     shortLabel: 'Cash Radar',
-    icon: <Activity className="h-4 w-4" />,
+    icon: <Activity className="h-4 w-4" aria-hidden="true" />,
   },
   {
     id: 'rescue',
     label: 'Rescue Planner & 43B(h) Shield',
     shortLabel: 'Rescue & 43B(h)',
-    icon: <Sparkles className="h-4 w-4" />,
+    icon: <Sparkles className="h-4 w-4" aria-hidden="true" />,
   },
   {
     id: 'ledger',
     label: 'Ledger & Data Manager',
     shortLabel: 'Ledger & CSV',
-    icon: <Database className="h-4 w-4" />,
+    icon: <Database className="h-4 w-4" aria-hidden="true" />,
   },
 ];
 
@@ -52,15 +52,32 @@ export function HeaderNav({
   onTabChange: (tab: AppTabId) => void;
   business: BusinessProfile;
 }) {
+  const tabRefs = useRef<Partial<Record<AppTabId, HTMLButtonElement | null>>>({});
+
+  const focusAndSelectTab = (tabId: AppTabId) => {
+    onTabChange(tabId);
+    window.requestAnimationFrame(() => {
+      tabRefs.current[tabId]?.focus();
+    });
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       const next = TABS[(idx + 1) % TABS.length];
-      if (next) onTabChange(next.id);
+      if (next) focusAndSelectTab(next.id);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       const prev = TABS[(idx - 1 + TABS.length) % TABS.length];
-      if (prev) onTabChange(prev.id);
+      if (prev) focusAndSelectTab(prev.id);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      const first = TABS[0];
+      if (first) focusAndSelectTab(first.id);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      const last = TABS[TABS.length - 1];
+      if (last) focusAndSelectTab(last.id);
     }
   };
 
@@ -73,7 +90,7 @@ export function HeaderNav({
         <div className="flex flex-col gap-3 py-3.5 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm">
-              <ShieldCheck className="h-5 w-5 text-emerald-400" />
+              <ShieldCheck className="h-5 w-5 text-emerald-400" aria-hidden="true" />
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -113,6 +130,9 @@ export function HeaderNav({
               return (
                 <button
                   key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
                   id={`tab-${tab.id}`}
                   role="tab"
                   type="button"

@@ -20,6 +20,9 @@ const MONTH_SHORT = [
 /**
  * Formats an integer or decimal rupee amount using the Indian numbering system
  * (e.g., ₹4,15,000 or -₹2,18,000).
+ *
+ * @param amount - Monetary value in Indian Rupees.
+ * @returns Formatted INR currency string.
  */
 export function formatINR(amount: number): string {
   if (!Number.isFinite(amount)) {
@@ -34,6 +37,9 @@ export function formatINR(amount: number): string {
 
 /**
  * Formats INR into compact Lakh/Crore notation (e.g., ₹2.38L, ₹1.15 Cr, ₹45,000).
+ *
+ * @param amount - Monetary value in Indian Rupees.
+ * @returns Compact formatted INR string.
  */
 export function formatCompactINR(amount: number): string {
   if (!Number.isFinite(amount)) {
@@ -50,6 +56,13 @@ export function formatCompactINR(amount: number): string {
   return `${sign}₹${inrFormatter.format(Math.round(abs))}`;
 }
 
+/**
+ * Formats a numeric percentage with fixed decimal precision.
+ *
+ * @param value - Percentage value (e.g., 18.5).
+ * @param decimals - Number of decimal places (defaults to 1).
+ * @returns Formatted percentage string.
+ */
 export function formatPercent(value: number, decimals = 1): string {
   if (!Number.isFinite(value)) {
     return '0%';
@@ -63,10 +76,23 @@ export interface ParsedIsoDate {
   day: number; // 1..31
 }
 
+/**
+ * Determines whether a Gregorian calendar year is a leap year.
+ *
+ * @param year - Full four-digit year.
+ * @returns True if leap year, false otherwise.
+ */
 export function isLeapYear(year: number): boolean {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 }
 
+/**
+ * Returns the exact number of days in a given calendar month and year.
+ *
+ * @param year - Full four-digit year.
+ * @param month - 1-based month number (1..12).
+ * @returns Number of days in that month.
+ */
 export function daysInMonth(year: number, month: number): number {
   switch (month) {
     case 2:
@@ -84,6 +110,9 @@ export function daysInMonth(year: number, month: number): number {
 /**
  * Strictly parses a YYYY-MM-DD string, rejecting non-existent calendar dates
  * such as 2026-02-30 or 2026-13-01.
+ *
+ * @param iso - Candidate ISO calendar date string.
+ * @returns Parsed year, month, and day object, or null if invalid.
  */
 export function parseIsoDate(iso: string): ParsedIsoDate | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
@@ -103,6 +132,14 @@ export function parseIsoDate(iso: string): ParsedIsoDate | null {
   return { year, month, day };
 }
 
+/**
+ * Formats numeric year, month, and day values into a zero-padded YYYY-MM-DD string.
+ *
+ * @param year - Full four-digit year.
+ * @param month - 1-based month (1..12).
+ * @param day - 1-based day of month (1..31).
+ * @returns ISO date string (YYYY-MM-DD).
+ */
 export function formatIsoDate(year: number, month: number, day: number): string {
   const y = String(year).padStart(4, '0');
   const m = String(month).padStart(2, '0');
@@ -116,6 +153,10 @@ function toUtcMs(parsed: ParsedIsoDate): number {
 
 /**
  * Adds a signed integer number of days to an ISO date in pure UTC arithmetic.
+ *
+ * @param isoDate - Base date in YYYY-MM-DD format.
+ * @param days - Signed integer days to add.
+ * @returns Resulting ISO date string in YYYY-MM-DD format.
  */
 export function addDays(isoDate: string, days: number): string {
   const parsed = parseIsoDate(isoDate);
@@ -131,7 +172,11 @@ export function addDays(isoDate: string, days: number): string {
 }
 
 /**
- * Returns whole-day difference (toIso - fromIso).
+ * Returns whole-day difference (toIso - fromIso) using UTC midnight arithmetic.
+ *
+ * @param fromIso - Start date in YYYY-MM-DD format.
+ * @param toIso - End date in YYYY-MM-DD format.
+ * @returns Signed integer day difference.
  */
 export function diffDays(fromIso: string, toIso: string): number {
   const from = parseIsoDate(fromIso);
@@ -145,6 +190,11 @@ export function diffDays(fromIso: string, toIso: string): number {
 /**
  * Advances an ISO date by `months` calendar months, clamping the day-of-month
  * safely to the target month's length (e.g., 31 Jan -> 28 Feb -> 31 Mar when anchorDay=31).
+ *
+ * @param isoDate - Starting ISO date (YYYY-MM-DD).
+ * @param months - Signed integer months to advance.
+ * @param anchorDay - Optional preferred day-of-month to preserve across short months.
+ * @returns Resulting clamped ISO date string.
  */
 export function addMonthsClamped(
   isoDate: string,
@@ -163,6 +213,12 @@ export function addMonthsClamped(
   return formatIsoDate(targetYear, targetMonth, clampedDay);
 }
 
+/**
+ * Formats an ISO date as a readable Indian business date (e.g., "07 Dec 2026").
+ *
+ * @param isoDate - ISO date string (YYYY-MM-DD).
+ * @returns Human-readable date string.
+ */
 export function formatDisplayDate(isoDate: string): string {
   const parsed = parseIsoDate(isoDate);
   if (!parsed) {
@@ -172,6 +228,12 @@ export function formatDisplayDate(isoDate: string): string {
   return `${String(parsed.day).padStart(2, '0')} ${monthLabel} ${parsed.year}`;
 }
 
+/**
+ * Formats an ISO date into a compact axis label (e.g., "7 Dec").
+ *
+ * @param isoDate - ISO date string (YYYY-MM-DD).
+ * @returns Short day-and-month label.
+ */
 export function formatShortDate(isoDate: string): string {
   const parsed = parseIsoDate(isoDate);
   if (!parsed) {
@@ -181,6 +243,11 @@ export function formatShortDate(isoDate: string): string {
   return `${parsed.day} ${monthLabel}`;
 }
 
+/**
+ * Returns the current local calendar date formatted as YYYY-MM-DD.
+ *
+ * @returns Today's ISO date string.
+ */
 export function getTodayIsoDate(): string {
   const now = new Date();
   return formatIsoDate(now.getFullYear(), now.getMonth() + 1, now.getDate());

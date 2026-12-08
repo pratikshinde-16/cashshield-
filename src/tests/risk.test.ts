@@ -119,4 +119,19 @@ describe('Scenarios, Buyer Grading & Concentration Risk Engine', () => {
     expect(risk.executiveSummary).toContain('Mega Motors Ltd');
     expect(risk.executiveSummary).toContain('15 Dec 2026');
   });
+
+  it('stress-test scenarios never mutate the base ledger arrays or nested buyer records', () => {
+    const base = makeRiskState();
+    const snapshot = JSON.stringify(base);
+
+    const sBase = applyScenario(base, 'base');
+    const sDelay = applyScenario(base, 'top_buyer_delay');
+    const sGrowth = applyScenario(base, 'growth_order');
+
+    expect(sBase.state.buyers).not.toBe(base.buyers);
+    expect(sDelay.state.buyers).not.toBe(base.buyers);
+    expect(sGrowth.state.invoices).not.toBe(base.invoices);
+    expect(sGrowth.state.bills).not.toBe(base.bills);
+    expect(JSON.stringify(base)).toBe(snapshot);
+  });
 });

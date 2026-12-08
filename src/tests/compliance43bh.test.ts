@@ -105,4 +105,26 @@ describe('MSME Section 43B(h) & Section 16 Compliance Engine', () => {
     const interest0 = computeSection16Interest(100000, 0, 6.75);
     expect(interest0).toBe(0);
   });
+
+  it('enables formal 43B(h) notices for micro category and flags approaching_7d urgency', () => {
+    const state = makeComplianceState('micro');
+    state.invoices.push({
+      id: 'INV-SOON',
+      buyerId: 'b-verbal',
+      baseAmount: 50000,
+      gstRatePercent: 0,
+      totalAmount: 50000,
+      invoiceDate: '2026-11-26', // +15d = 2026-12-11 -> 4 days left on Dec 7
+      dueDate: '2026-12-11',
+      status: 'unpaid',
+      earlyPayEligible: false,
+    });
+
+    const micro = analyzeCompliance43bh(state);
+    expect(micro.isEligibleFor43bh).toBe(true);
+    const soonReport = micro.reports.find((r) => r.invoiceId === 'INV-SOON');
+    expect(soonReport?.riskStatus).toBe('approaching_7d');
+    expect(soonReport?.daysUntilStatutoryLimit).toBe(4);
+    expect(soonReport?.messages.formal_43bh.enabled).toBe(true);
+  });
 });

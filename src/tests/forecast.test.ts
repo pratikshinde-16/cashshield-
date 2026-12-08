@@ -218,4 +218,98 @@ describe('Cash Forecast Engine', () => {
     expect(res.daily[2]?.realisticInflow).toBe(100000);
     expect(res.cashLockedInLateBills).toBe(100000);
   });
+
+  it('handles 0% GST invoices with zero output GST on the 20th even when ITC is 0', () => {
+    const business = makeBaseBusiness({
+      referenceDate: '2026-12-01',
+      monthlyInputTaxCredit: 0,
+    });
+    const invoices = [
+      {
+        id: 'INV-EXEMPT',
+        buyerId: 'b1',
+        baseAmount: 250000,
+        gstRatePercent: 0,
+        totalAmount: 250000,
+        invoiceDate: '2026-11-12',
+        dueDate: '2026-12-15',
+        status: 'unpaid' as const,
+        earlyPayEligible: true,
+      },
+    ];
+
+    const gstEvents = computeNetGstOutflows(invoices, business, '2026-12-01', 60);
+    expect(gstEvents[0]).toMatchObject({
+      date: '2026-12-20',
+      outputGst: 0,
+      itcApplied: 0,
+      netGstPayable: 0,
+    });
+  });
+
+  it('clamps Net GST to exact ₹0 when monthly ITC equals Output GST', () => {
+    const business = makeBaseBusiness({
+      referenceDate: '2026-12-01',
+      monthlyInputTaxCredit: 18000,
+    });
+    const invoices = [
+      {
+        id: 'INV-EXACT-ITC',
+        buyerId: 'b1',
+        baseAmount: 100000,
+        gstRatePercent: 18,
+        totalAmount: 118000,
+        invoiceDate: '2026-11-10',
+        dueDate: '2026-12-10',
+        status: 'unpaid' as const,
+        earlyPayEligible: true,
+      },
+    ];
+    const gstEvents = computeNetGstOutflows(invoices, business, '2026-12-01', 60);
+    expect(gstEvents[0]).toMatchObject({
+      date: '2026-12-20',
+      outputGst: 18000,
+      itcApplied: 18000,
+      netGstPayable: 0,
+    });
+  });
+
+  it('recovers from negative starting cash once receivables clear without NaN', () => {
+    const state: LedgerState = {
+      business: makeBaseBusiness({
+        startingCash: -50000,
+        safetyBuffer: 50000,
+        monthlyInputTaxCredit: 50000,
+      }),
+      buyers: [
+        {
+          id: 'b1',
+          name: 'Anchor Buyer',
+          avgDelayDays: 0,
+          lastThreeDelays: [0, 0, 0],
+          hasWrittenAgreement: true,
+          contactName: 'Riya',
+        },
+      ],
+      invoices: [
+        {
+          id: 'INV-RECOVER',
+          buyerId: 'b1',
+          baseAmount: 200000,
+          gstRatePercent: 0,
+          totalAmount: 200000,
+          invoiceDate: '2026-11-20',
+          dueDate: '2026-12-05',
+          status: 'unpaid',
+          earlyPayEligible: true,
+        },
+      ],
+      bills: [],
+    };
+    const res = runCashForecast(state);
+    expect(res.crunch.firstNegativeDayIndex).toBe(0);
+    expect(res.crunch.daysInDeficit).toBe(4);
+    expect(res.daily[4]?.realisticBalance).toBe(150000);
+    expect(res.daily[60]?.realisticBalance).toBe(150000);
+  });
 });

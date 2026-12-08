@@ -82,18 +82,21 @@ export function PrintableReport({
           <p className="text-xs text-slate-600">No rescue actions selected.</p>
         ) : (
           <table className="w-full border-collapse border border-slate-300 text-xs tabular-nums">
+            <caption className="sr-only">
+              Recommended cash-flow rescue actions and schedule shifts
+            </caption>
             <thead>
               <tr className="bg-slate-100">
-                <th className="border border-slate-300 px-2 py-1.5 text-left">
+                <th scope="col" className="border border-slate-300 px-2 py-1.5 text-left">
                   Action
                 </th>
-                <th className="border border-slate-300 px-2 py-1.5 text-left">
+                <th scope="col" className="border border-slate-300 px-2 py-1.5 text-left">
                   Schedule Shift
                 </th>
-                <th className="border border-slate-300 px-2 py-1.5 text-right">
+                <th scope="col" className="border border-slate-300 px-2 py-1.5 text-right">
                   Amount Affected
                 </th>
-                <th className="border border-slate-300 px-2 py-1.5 text-right">
+                <th scope="col" className="border border-slate-300 px-2 py-1.5 text-right">
                   Cost
                 </th>
               </tr>
@@ -126,21 +129,24 @@ export function PrintableReport({
           Priority Buyer Follow-Up &amp; Section 43B(h) Tracker
         </h2>
         <table className="w-full border-collapse border border-slate-300 text-xs tabular-nums">
+          <caption className="sr-only">
+            Priority buyer follow-up and Section 43B(h) statutory tracker
+          </caption>
           <thead>
             <tr className="bg-slate-100">
-              <th className="border border-slate-300 px-2 py-1.5 text-left">
+              <th scope="col" className="border border-slate-300 px-2 py-1.5 text-left">
                 Invoice
               </th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">
+              <th scope="col" className="border border-slate-300 px-2 py-1.5 text-left">
                 Buyer
               </th>
-              <th className="border border-slate-300 px-2 py-1.5 text-right">
+              <th scope="col" className="border border-slate-300 px-2 py-1.5 text-right">
                 Amount
               </th>
-              <th className="border border-slate-300 px-2 py-1.5 text-left">
+              <th scope="col" className="border border-slate-300 px-2 py-1.5 text-left">
                 Statutory Limit
               </th>
-              <th className="border border-slate-300 px-2 py-1.5 text-right">
+              <th scope="col" className="border border-slate-300 px-2 py-1.5 text-right">
                 Sec 16 Interest
               </th>
             </tr>

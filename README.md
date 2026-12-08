@@ -77,26 +77,34 @@ $$\text{Section 16 Interest} = P \times \left(\left(1 + \frac{3 \times \text{RBI
 ```text
 src/
 ├── engine/
+│   ├── constants.ts          # Statutory, financial, grading, and CSV safety caps
 │   ├── types.ts              # Strict domain TypeScript interfaces
 │   ├── formatters.ts         # en-IN currency, compact INR, UTC ISO date helpers
 │   ├── forecast.ts           # 60-day daily projection, Net GST (20th), crunch detection
 │   ├── rescue.ts             # Bounded rescue optimizer, doing-nothing cost, manual applier
 │   ├── risk.ts               # Buyer A-D grading, concentration risk, plain-English summary
 │   ├── compliance43bh.ts     # Udyam Micro/Small 43B(h) checker, Sec 16 interest, drafts
-│   ├── validation.ts         # Zod schemas, CSV import/export, formula-injection sanitizer
+│   ├── validation.ts         # Zod schemas, prototype-pollution guard, CSV import/export
 │   └── scenarios.ts          # Non-destructive stress-test scenario transformers
+├── hooks/
+│   └── useCashShield.ts      # Central state, safe localStorage sync, memoized derivations
+├── utils/
+│   └── download.ts           # Sanitized Blob download helper with URL revocation
 ├── data/
 │   └── sampleBusiness.ts     # Sahyadri Precision Packaging Pvt. Ltd. dataset
 ├── components/
+│   ├── radar/                # KpiStrip, ScenarioControls, SurvivalChart, BuyerScorecard
+│   ├── rescue/               # RescueHeroBar, RoiComparisonCards, RescueLeversPanel, 43B(h)
+│   ├── ledger/               # BusinessParamsForm, CsvManagerPanel, CRUD ledger tables
 │   ├── ErrorBoundary.tsx     # Crash guard with localStorage reset recovery
 │   ├── HeaderNav.tsx         # Header, WAI-ARIA 3-tab navigation, Udyam badge
 │   ├── ExecutiveBanner.tsx   # Live status alert + plain-English summary + CTA
-│   ├── CashRadarTab.tsx      # KPIs, stress tests, safety slider, chart, buyer scorecard
-│   ├── RescuePlannerTab.tsx  # Auto-Pilot rescue, ROI cards, manual levers, 43B(h) composer
-│   ├── LedgerTab.tsx         # Settings, validated CSV import/export, inline CRUD tables
+│   ├── CashRadarTab.tsx      # Tab 1 orchestration
+│   ├── RescuePlannerTab.tsx  # Tab 2 orchestration
+│   ├── LedgerTab.tsx         # Tab 3 orchestration
 │   ├── PrintableReport.tsx   # Clean print/PDF executive rescue report
 │   └── ui/Primitives.tsx     # Accessible Card, Badge, Modal, and Toast components
-└── tests/                    # 21 Vitest unit tests covering all engine modules & invariants
+└── tests/                    # 33 Vitest unit tests covering all engine modules & security
 ```
 
 ---
@@ -107,13 +115,16 @@ src/
 # 1. Install dependencies
 npm install
 
-# 2. Run the Vitest unit test suite (21 tests across 6 suites)
+# 2. Run the Vitest unit test suite (33 tests across 6 suites)
 npm test
 
-# 3. Run TypeScript type check & production build
+# 3. Run ESLint static analysis (0 errors, 0 warnings)
+npm run lint
+
+# 4. Run TypeScript type check & production build
 npm run build
 
-# 4. Start the local development server
+# 5. Start the local development server
 npm run dev
 ```
 
@@ -147,3 +158,11 @@ npm run dev
 - Direct read-only connectors for **TallyPrime**, **Zoho Books**, and **GSTN GSTR-1/2B** APIs.
 - Automated bank statement / Account Aggregator reconciliation.
 - TReDS invoice discounting marketplace rate comparison and multi-entity RBAC authentication.
+
+---
+
+## 11. Security & Quality Engineering
+
+- **Zero-Secret Client Architecture & HTTP Security Headers:** All calculations run locally in the browser with zero backend keys or external font CDNs; production deployments enforce `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, and `Strict-Transport-Security` via `vercel.json` (documented in `SECURITY.md`).
+- **Storage & CSV Hardening:** Browser persistence (`cashshield_state_v1`) strips `__proto__`, `constructor`, and `prototype` keys before strict Zod validation, while CSV imports/exports enforce `.csv`/MIME checks, 2 MB / 2,000-row / 120-char limits, sanitized download filenames, and whitespace/tab-aware CSV formula-injection neutralization.
+- **Accessibility & Engineering Rigor:** Meets WCAG 2.1 AA with skip-to-content navigation, WAI-ARIA keyboard-navigable tabs, live status regions, chart milestone summary tables, `prefers-reduced-motion` support, strict TypeScript + ESLint (`0` errors/warnings), and 33 Vitest unit tests.

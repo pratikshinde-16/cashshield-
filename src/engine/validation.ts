@@ -1,4 +1,13 @@
 import { z } from 'zod';
+import {
+  MAX_BILL_DEFER_DAYS,
+  MAX_BUYER_DELAY_DAYS,
+  MAX_CSV_FILE_BYTES,
+  MAX_CSV_ROWS,
+  MAX_ID_FIELD_LENGTH,
+  MAX_SAFETY_BUFFER_INR,
+  MAX_TEXT_FIELD_LENGTH,
+} from './constants.ts';
 import { formatINR, parseIsoDate } from './formatters.ts';
 import { enforceBillDeferability } from './forecast.ts';
 import type {
@@ -9,17 +18,121 @@ import type {
   LedgerState,
 } from './types.ts';
 
-export const MAX_CSV_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+export { MAX_CSV_FILE_BYTES, MAX_CSV_ROWS };
 
-const FORMULA_PREFIX_REGEX = /^[=+\-@\t\r]/;
+/** Matches dangerous CSV formula triggers even when preceded by spaces, tabs, or CRs. */
+const FORMULA_INJECTION_REGEX = /^[\s\t\r]*[=+\-@]/;
+
+/** Matches bare leading control characters that can trigger spreadsheet formula parsing. */
+const CONTROL_PREFIX_REGEX = /^[\t\r]/;
+
+/** Keys that could pollute Object.prototype if retained from untrusted JSON. */
+const DANGEROUS_OBJECT_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+/** Safe MIME types permitted for CSV uploads when provided by the browser. */
+const ALLOWED_CSV_MIME_TYPES: ReadonlySet<string> = new Set([
+  'text/csv',
+  'application/csv',
+  'text/plain',
+  'application/vnd.ms-excel',
+]);
 
 /**
- * Neutralizes CSV formula-injection payloads on export or import by prefixing
- * dangerous leading characters (=, +, -, @, tab, CR) with a single quote.
+ * Recursively strips prototype-pollution keys (`__proto__`, `constructor`,
+ * `prototype`) from parsed JSON data before schema validation.
+ *
+ * @param input - Untrusted value parsed from JSON.
+ * @param depth - Current recursion depth guard.
+ * @returns Sanitized deep copy free of dangerous prototype keys.
+ */
+export function stripDangerousKeys(input: unknown, depth = 0): unknown {
+  if (depth > 32 || input === null || typeof input !== 'object') {
+    return input;
+  }
+  if (Array.isArray(input)) {
+    return input.map((item) => stripDangerousKeys(item, depth + 1));
+  }
+  const cleanObj: Record<string, unknown> = {};
+  for (const key of Object.keys(input as Record<string, unknown>)) {
+    if (DANGEROUS_OBJECT_KEYS.has(key)) {
+      continue;
+    }
+    const rawVal = (input as Record<string, unknown>)[key];
+    Object.defineProperty(cleanObj, key, {
+      value: stripDangerousKeys(rawVal, depth + 1),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return cleanObj;
+}
+
+/**
+ * Validates uploaded CSV file metadata (`.csv` extension, safe MIME type, and
+ * <= 2 MB file size limit).
+ *
+ * @param file - File metadata (`name`, optional `type`, and `size` in bytes).
+ * @returns Descriptive error string if invalid, or null if valid.
+ */
+export function validateCsvFileMetadata(file: {
+  name: string;
+  type?: string;
+  size: number;
+}): string | null {
+  if (file.size > MAX_CSV_FILE_BYTES) {
+    return 'CSV file exceeds maximum allowed size of 2 MB.';
+  }
+  const lowerName = file.name.trim().toLowerCase();
+  if (!lowerName.endsWith('.csv')) {
+    return 'Invalid file type: only .csv files are supported.';
+  }
+  const mime = (file.type ?? '').trim().toLowerCase();
+  if (mime !== '' && !ALLOWED_CSV_MIME_TYPES.has(mime)) {
+    return `Unsupported CSV MIME type "${mime}".`;
+  }
+  return null;
+}
+
+/**
+ * Sanitizes a download filename to safe alphanumeric/dot/dash/underscore characters
+ * and prevents path traversal sequences.
+ *
+ * @param filename - Requested download filename.
+ * @returns Safe `.csv` filename.
+ */
+export function sanitizeDownloadFilename(filename: string): string {
+  const base = filename
+    .replace(/\0/g, '')
+    .replace(/^.*[/\\]/, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^\.+/, '');
+  if (!base) {
+    return 'cashshield_export.csv';
+  }
+  return base.toLowerCase().endsWith('.csv') ? base : `${base}.csv`;
+}
+
+/**
+ * Neutralizes CSV formula-injection payloads on export by prefixing dangerous
+ * values matching `/^[\s\t\r]*[=+\-@]/` (or leading tab/CR) with a single quote
+ * and applying RFC-4180 quoting when needed.
+ *
+ * @param value - Cell value to serialize safely into CSV.
+ * @returns Escaped CSV cell string.
  */
 export function sanitizeCsvCell(value: string | number | boolean): string {
-  const raw = String(value).replace(/\0/g, '').trim();
-  const safe = FORMULA_PREFIX_REGEX.test(raw) ? `'${raw}` : raw;
+  const raw = String(value).replace(/\0/g, '');
+  const trimmed = raw.trim();
+  const isDangerous =
+    FORMULA_INJECTION_REGEX.test(raw) ||
+    FORMULA_INJECTION_REGEX.test(trimmed) ||
+    CONTROL_PREFIX_REGEX.test(raw);
+  const safe = isDangerous ? `'${trimmed || raw}` : trimmed;
   if (/[",\n\r]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;
   }
@@ -27,18 +140,31 @@ export function sanitizeCsvCell(value: string | number | boolean): string {
 }
 
 /**
- * Strips leading dangerous formula triggers or single-quote escapes when
- * reading text fields from CSV input and truncates to maxLen.
+ * Strips leading dangerous formula triggers (including leading whitespace/tabs
+ * or single-quote escapes) when reading text fields from CSV input and truncates
+ * to `maxLen` (capped at `MAX_TEXT_FIELD_LENGTH` = 120 chars).
+ *
+ * @param raw - Untrusted cell text from CSV input.
+ * @param maxLen - Maximum permitted character length (default 120).
+ * @returns Sanitized plain text string.
  */
-export function sanitizeTextField(raw: string, maxLen = 120): string {
+export function sanitizeTextField(
+  raw: string,
+  maxLen = MAX_TEXT_FIELD_LENGTH
+): string {
   let cleaned = raw.replace(/\0/g, '').trim();
-  if (cleaned.startsWith("'") && FORMULA_PREFIX_REGEX.test(cleaned.slice(1))) {
-    cleaned = cleaned.slice(1);
+  while (
+    (cleaned.startsWith("'") && FORMULA_INJECTION_REGEX.test(cleaned.slice(1))) ||
+    FORMULA_INJECTION_REGEX.test(cleaned)
+  ) {
+    if (cleaned.startsWith("'")) {
+      cleaned = cleaned.slice(1).trimStart();
+    } else {
+      cleaned = cleaned.replace(/^[\s\t\r]*[=+\-@]+/, '').trimStart();
+    }
   }
-  while (FORMULA_PREFIX_REGEX.test(cleaned)) {
-    cleaned = cleaned.slice(1).trimStart();
-  }
-  return cleaned.slice(0, maxLen).trim();
+  const effectiveMax = Math.min(Math.max(1, maxLen), MAX_TEXT_FIELD_LENGTH);
+  return cleaned.slice(0, effectiveMax).trim();
 }
 
 export const isoDateSchema = z
@@ -53,12 +179,20 @@ const finiteNumber = z
   .finite('Value must be finite');
 
 export const businessProfileSchema = z.object({
-  name: z.string().trim().min(1, 'Business name is required').max(120),
-  location: z.string().trim().min(1, 'Location is required').max(120),
+  name: z
+    .string()
+    .trim()
+    .min(1, 'Business name is required')
+    .max(MAX_TEXT_FIELD_LENGTH),
+  location: z
+    .string()
+    .trim()
+    .min(1, 'Location is required')
+    .max(MAX_TEXT_FIELD_LENGTH),
   startingCash: finiteNumber
     .min(-100_000_000, 'Starting cash too low')
     .max(1_000_000_000, 'Starting cash too high'),
-  safetyBuffer: finiteNumber.min(0).max(500_000),
+  safetyBuffer: finiteNumber.min(0).max(MAX_SAFETY_BUFFER_INR),
   udyamCategory: z.enum(['micro', 'small', 'medium', 'unregistered']),
   rbiBankRatePercent: finiteNumber.min(0).max(25),
   monthlyInputTaxCredit: finiteNumber.min(0).max(100_000_000),
@@ -66,24 +200,40 @@ export const businessProfileSchema = z.object({
 });
 
 export const buyerSchema = z.object({
-  id: z.string().trim().min(1).max(60),
-  name: z.string().trim().min(1, 'Buyer name is required').max(120),
-  avgDelayDays: finiteNumber.int().min(0).max(365),
+  id: z.string().trim().min(1).max(MAX_ID_FIELD_LENGTH),
+  name: z
+    .string()
+    .trim()
+    .min(1, 'Buyer name is required')
+    .max(MAX_TEXT_FIELD_LENGTH),
+  avgDelayDays: finiteNumber.int().min(0).max(MAX_BUYER_DELAY_DAYS),
   lastThreeDelays: z.tuple([
-    finiteNumber.int().min(0).max(365),
-    finiteNumber.int().min(0).max(365),
-    finiteNumber.int().min(0).max(365),
+    finiteNumber.int().min(0).max(MAX_BUYER_DELAY_DAYS),
+    finiteNumber.int().min(0).max(MAX_BUYER_DELAY_DAYS),
+    finiteNumber.int().min(0).max(MAX_BUYER_DELAY_DAYS),
   ]),
   hasWrittenAgreement: z.boolean(),
-  contactName: z.string().trim().min(1).max(120),
+  contactName: z.string().trim().min(1).max(MAX_TEXT_FIELD_LENGTH),
 });
 
 export const invoiceSchema = z.object({
-  id: z.string().trim().min(1, 'Invoice ID is required').max(60),
-  buyerId: z.string().trim().min(1, 'Buyer is required').max(60),
-  baseAmount: finiteNumber.positive('Base amount must be > 0').max(1_000_000_000),
+  id: z
+    .string()
+    .trim()
+    .min(1, 'Invoice ID is required')
+    .max(MAX_ID_FIELD_LENGTH),
+  buyerId: z
+    .string()
+    .trim()
+    .min(1, 'Buyer is required')
+    .max(MAX_ID_FIELD_LENGTH),
+  baseAmount: finiteNumber
+    .positive('Base amount must be > 0')
+    .max(1_000_000_000),
   gstRatePercent: finiteNumber.min(0).max(28),
-  totalAmount: finiteNumber.positive('Total amount must be > 0').max(1_280_000_000),
+  totalAmount: finiteNumber
+    .positive('Total amount must be > 0')
+    .max(1_280_000_000),
   invoiceDate: isoDateSchema,
   dueDate: isoDateSchema,
   status: z.enum(['unpaid', 'paid']),
@@ -92,8 +242,16 @@ export const invoiceSchema = z.object({
 
 export const billSchema = z
   .object({
-    id: z.string().trim().min(1, 'Bill ID is required').max(60),
-    title: z.string().trim().min(1, 'Bill title is required').max(120),
+    id: z
+      .string()
+      .trim()
+      .min(1, 'Bill ID is required')
+      .max(MAX_ID_FIELD_LENGTH),
+    title: z
+      .string()
+      .trim()
+      .min(1, 'Bill title is required')
+      .max(MAX_TEXT_FIELD_LENGTH),
     category: z.enum([
       'payroll',
       'rent',
@@ -107,7 +265,7 @@ export const billSchema = z
     dueDate: isoDateSchema,
     recurringMonthly: z.boolean(),
     isDeferrable: z.boolean(),
-    maxDeferDays: finiteNumber.int().min(0).max(90),
+    maxDeferDays: finiteNumber.int().min(0).max(MAX_BILL_DEFER_DAYS),
     deferralFeePercent: finiteNumber.min(0).max(25),
   })
   .transform((bill) => enforceBillDeferability(bill));
@@ -119,10 +277,18 @@ export const ledgerStateSchema = z.object({
   bills: z.array(billSchema),
 });
 
+/**
+ * Safely parses raw JSON from browser storage, strips prototype-pollution keys
+ * (`__proto__`, `constructor`, `prototype`), and validates against `ledgerStateSchema`.
+ *
+ * @param rawJson - Raw JSON string from localStorage.
+ * @returns Validated `LedgerState` or `null` if malformed/corrupted.
+ */
 export function parseAndValidateLedgerJson(rawJson: string): LedgerState | null {
   try {
     const parsed: unknown = JSON.parse(rawJson);
-    const result = ledgerStateSchema.safeParse(parsed);
+    const sanitized = stripDangerousKeys(parsed);
+    const result = ledgerStateSchema.safeParse(sanitized);
     if (!result.success) {
       return null;
     }
@@ -134,6 +300,9 @@ export function parseAndValidateLedgerJson(rawJson: string): LedgerState | null 
 
 /**
  * RFC-4180 style CSV parser handling quoted fields and escaped double quotes.
+ *
+ * @param csvText - Raw CSV file contents.
+ * @returns 2D matrix of string cells (header + non-empty rows).
  */
 export function parseCsvMatrix(csvText: string): string[][] {
   const rows: string[][] = [];
@@ -186,7 +355,7 @@ export function parseCsvMatrix(csvText: string): string[][] {
 }
 
 export interface CsvRowError {
-  rowNumber: number; // 1-based CSV file line number (including header)
+  rowNumber: number;
   reason: string;
 }
 
@@ -220,6 +389,13 @@ const REQUIRED_INVOICE_HEADERS = [
   'dueDate',
 ] as const;
 
+/**
+ * Validates and imports invoices from raw CSV text, enforcing the 2 MB size cap,
+ * 2,000-row cap, required headers, Zod row validation, and formula-injection sanitization.
+ *
+ * @param csvText - Raw CSV string.
+ * @returns Validated invoice rows, per-row errors, and any header/file-level error.
+ */
 export function importInvoicesFromCsv(csvText: string): CsvImportResult<Invoice> {
   if (new TextEncoder().encode(csvText).length > MAX_CSV_FILE_BYTES) {
     return {
@@ -235,6 +411,14 @@ export function importInvoicesFromCsv(csvText: string): CsvImportResult<Invoice>
       validRows: [],
       errors: [],
       headerError: 'CSV must include a header row and at least one data row.',
+    };
+  }
+
+  if (matrix.length - 1 > MAX_CSV_ROWS) {
+    return {
+      validRows: [],
+      errors: [],
+      headerError: `CSV exceeds maximum allowed limit of ${MAX_CSV_ROWS.toLocaleString('en-IN')} rows.`,
     };
   }
 
@@ -268,8 +452,8 @@ export function importInvoicesFromCsv(csvText: string): CsvImportResult<Invoice>
       : Math.round(baseAmount * (1 + gstRatePercent / 100));
 
     const candidate = {
-      id: sanitizeTextField(get('id'), 60),
-      buyerId: sanitizeTextField(get('buyerId'), 60),
+      id: sanitizeTextField(get('id'), MAX_ID_FIELD_LENGTH),
+      buyerId: sanitizeTextField(get('buyerId'), MAX_ID_FIELD_LENGTH),
       baseAmount,
       gstRatePercent,
       totalAmount: explicitTotal,
@@ -281,7 +465,9 @@ export function importInvoicesFromCsv(csvText: string): CsvImportResult<Invoice>
 
     const parsed = invoiceSchema.safeParse(candidate);
     if (!parsed.success) {
-      const msg = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+      const msg = parsed.error.issues
+        .map((i) => `${i.path.join('.')}: ${i.message}`)
+        .join('; ');
       errors.push({ rowNumber: r + 1, reason: msg });
     } else {
       validRows.push(parsed.data);
@@ -309,6 +495,13 @@ const VALID_BILL_CATEGORIES: ReadonlySet<string> = new Set<BillCategory>([
   'other',
 ]);
 
+/**
+ * Validates and imports bills from raw CSV text, enforcing the 2 MB size cap,
+ * 2,000-row cap, category checks, non-deferrable guardrails, and formula sanitization.
+ *
+ * @param csvText - Raw CSV string.
+ * @returns Validated bill rows, per-row errors, and any header/file-level error.
+ */
 export function importBillsFromCsv(csvText: string): CsvImportResult<Bill> {
   if (new TextEncoder().encode(csvText).length > MAX_CSV_FILE_BYTES) {
     return {
@@ -324,6 +517,14 @@ export function importBillsFromCsv(csvText: string): CsvImportResult<Bill> {
       validRows: [],
       errors: [],
       headerError: 'CSV must include a header row and at least one data row.',
+    };
+  }
+
+  if (matrix.length - 1 > MAX_CSV_ROWS) {
+    return {
+      validRows: [],
+      errors: [],
+      headerError: `CSV exceeds maximum allowed limit of ${MAX_CSV_ROWS.toLocaleString('en-IN')} rows.`,
     };
   }
 
@@ -366,8 +567,8 @@ export function importBillsFromCsv(csvText: string): CsvImportResult<Bill> {
     }
 
     const candidate = {
-      id: sanitizeTextField(get('id'), 60),
-      title: sanitizeTextField(get('title'), 120),
+      id: sanitizeTextField(get('id'), MAX_ID_FIELD_LENGTH),
+      title: sanitizeTextField(get('title'), MAX_TEXT_FIELD_LENGTH),
       category: rawCategory as BillCategory,
       amount,
       dueDate: get('dueDate'),
@@ -379,7 +580,9 @@ export function importBillsFromCsv(csvText: string): CsvImportResult<Bill> {
 
     const parsed = billSchema.safeParse(candidate);
     if (!parsed.success) {
-      const msg = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
+      const msg = parsed.error.issues
+        .map((i) => `${i.path.join('.')}: ${i.message}`)
+        .join('; ');
       errors.push({ rowNumber: r + 1, reason: msg });
     } else {
       validRows.push(parsed.data);
@@ -389,6 +592,12 @@ export function importBillsFromCsv(csvText: string): CsvImportResult<Bill> {
   return { validRows, errors, headerError: null };
 }
 
+/**
+ * Serializes invoices into a formula-injection-sanitized CSV string.
+ *
+ * @param invoices - Array of ledger invoices.
+ * @returns Sanitized CSV content.
+ */
 export function exportInvoicesToCsv(invoices: Invoice[]): string {
   const header = [
     'id',
@@ -419,6 +628,12 @@ export function exportInvoicesToCsv(invoices: Invoice[]): string {
   return [header, ...lines].join('\n');
 }
 
+/**
+ * Serializes fixed bills into a formula-injection-sanitized CSV string.
+ *
+ * @param bills - Array of ledger bills.
+ * @returns Sanitized CSV content.
+ */
 export function exportBillsToCsv(bills: Bill[]): string {
   const header = [
     'id',
@@ -449,6 +664,12 @@ export function exportBillsToCsv(bills: Bill[]): string {
   return [header, ...lines].join('\n');
 }
 
+/**
+ * Serializes the 61-day cash flow forecast into a sanitized CSV string.
+ *
+ * @param forecast - Computed 60-day cash forecast result.
+ * @returns Sanitized CSV content.
+ */
 export function exportForecastToCsv(forecast: ForecastResult): string {
   const header = [
     'dayIndex',

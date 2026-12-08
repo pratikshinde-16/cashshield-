@@ -1,6 +1,20 @@
+import {
+  BUFFER_EROSION_ANNUAL_RATE,
+  EARLY_DISCOUNT_TIER1_PERCENT,
+  EARLY_DISCOUNT_TIER2_PERCENT,
+  EMERGENCY_BRIDGE_ANNUAL_RATE,
+  EMERGENCY_BRIDGE_MIN_DAYS,
+  EMI_BOUNCE_FLAT_FEE_INR,
+  EMI_PENAL_CHARGE_RATE,
+  FORECAST_HORIZON_DAYS,
+  GST_LATE_ANNUAL_RATE,
+  GST_LATE_DAILY_FEE_INR,
+  MAX_RESCUE_OPTIMIZER_NODES,
+  MAX_RESCUE_OPTIMIZER_TARGETS,
+  MIN_SAFE_RESCUE_DAY_INDEX,
+} from './constants.ts';
 import { addDays, diffDays } from './formatters.ts';
 import {
-  FORECAST_HORIZON_DAYS,
   NON_DEFERRABLE_CATEGORIES,
   getInvoiceRealisticDate,
 } from './forecast.ts';
@@ -48,7 +62,6 @@ function buildLeverDeltas(lever: RescueLever): SparseDelta[] {
       deltas.push({ dayIndex: lever.originalDayIndex, delta: -lever.amountAffected });
     }
   } else {
-    // defer_supplier: remove deferred portion on originalDayIndex, pay deferred + fee on newDayIndex
     if (
       lever.originalDayIndex >= 0 &&
       lever.originalDayIndex <= FORECAST_HORIZON_DAYS
@@ -68,19 +81,22 @@ function buildLeverDeltas(lever: RescueLever): SparseDelta[] {
 /**
  * Generates candidate early-payment discount and deferrable supplier bill levers.
  * Strictly refuses to generate levers for payroll, rent, emi, or tax bills.
+ *
+ * @param state - Complete business ledger state.
+ * @param forecast - Baseline 60-day cash forecast.
+ * @returns Array of eligible rescue levers with shift dates and rupee costs.
  */
 export function buildCandidateLevers(
   state: LedgerState,
   forecast: ForecastResult
 ): RescueLever[] {
-  const { business, buyers, invoices } = state;
+  const { buyers, invoices } = state;
   const referenceDate = forecast.referenceDate;
   const buyerMap = new Map<string, Buyer>();
   for (const b of buyers) {
     buyerMap.set(b.id, b);
   }
 
-  const minSafeDay = 2;
   const levers: RescueLever[] = [];
 
   for (const inv of invoices) {
@@ -92,7 +108,7 @@ export function buildCandidateLevers(
     const buyerName = buyer ? buyer.name : 'Buyer';
     const realistic = getInvoiceRealisticDate(inv, avgDelayDays, referenceDate);
 
-    if (realistic.dayIndex <= minSafeDay) {
+    if (realistic.dayIndex <= MIN_SAFE_RESCUE_DAY_INDEX) {
       continue;
     }
 
@@ -101,34 +117,32 @@ export function buildCandidateLevers(
       continue;
     }
 
-    // Tier 1: 1.5% discount -> pulls forward by 65% of avgDelayDays (min 10d)
     const pullDays15 = Math.max(10, Math.round(avgDelayDays * 0.65));
     const rawNew15 = addDays(realistic.date, -pullDays15);
-    const minAllowableDate = addDays(referenceDate, minSafeDay);
+    const minAllowableDate = addDays(referenceDate, MIN_SAFE_RESCUE_DAY_INDEX);
     const newDate15 = rawNew15 < minAllowableDate ? minAllowableDate : rawNew15;
     const newDay15 = diffDays(referenceDate, newDate15);
 
     if (newDay15 < realistic.dayIndex && newDay15 <= FORECAST_HORIZON_DAYS) {
       levers.push({
-        id: `disc-1.5-${inv.id}`,
+        id: `disc-${EARLY_DISCOUNT_TIER1_PERCENT}-${inv.id}`,
         targetKey: `invoice:${inv.id}`,
         type: 'early_discount',
-        label: `1.5% Early-Pay Discount on ${inv.id}`,
+        label: `${EARLY_DISCOUNT_TIER1_PERCENT}% Early-Pay Discount on ${inv.id}`,
         detail: `Collect ${buyerName} invoice ${realistic.dayIndex - newDay15} days earlier`,
         invoiceId: inv.id,
         buyerId: inv.buyerId,
         buyerName,
-        discountRatePercent: 1.5,
+        discountRatePercent: EARLY_DISCOUNT_TIER1_PERCENT,
         originalDate: realistic.date,
         originalDayIndex: realistic.dayIndex,
         newDate: newDate15,
         newDayIndex: newDay15,
         amountAffected: total,
-        cost: Math.round(total * 0.015),
+        cost: Math.round(total * (EARLY_DISCOUNT_TIER1_PERCENT / 100)),
       });
     }
 
-    // Tier 2: 2.5% discount -> pulls to dueDate + 2d (or Day 3 if overdue)
     const targetDuePlus2 = addDays(inv.dueDate, 2);
     const minDay3Date = addDays(referenceDate, 3);
     const candidate25 =
@@ -145,21 +159,21 @@ export function buildCandidateLevers(
       newDay25 !== newDay15
     ) {
       levers.push({
-        id: `disc-2.5-${inv.id}`,
+        id: `disc-${EARLY_DISCOUNT_TIER2_PERCENT}-${inv.id}`,
         targetKey: `invoice:${inv.id}`,
         type: 'early_discount',
-        label: `2.5% Express Discount on ${inv.id}`,
+        label: `${EARLY_DISCOUNT_TIER2_PERCENT}% Express Discount on ${inv.id}`,
         detail: `Accelerate ${buyerName} settlement to Day ${newDay25} (${realistic.dayIndex - newDay25}d earlier)`,
         invoiceId: inv.id,
         buyerId: inv.buyerId,
         buyerName,
-        discountRatePercent: 2.5,
+        discountRatePercent: EARLY_DISCOUNT_TIER2_PERCENT,
         originalDate: realistic.date,
         originalDayIndex: realistic.dayIndex,
         newDate: candidate25,
         newDayIndex: newDay25,
         amountAffected: total,
-        cost: Math.round(total * 0.025),
+        cost: Math.round(total * (EARLY_DISCOUNT_TIER2_PERCENT / 100)),
       });
     }
   }
@@ -178,7 +192,6 @@ export function buildCandidateLevers(
     const newDayIndex = diffDays(referenceDate, newDate);
     const feeRate = Math.max(0, occ.deferralFeePercent) / 100;
 
-    // 50% split deferral
     const halfAmount = Math.round(occ.amount * 0.5);
     levers.push({
       id: `defer-50-${occ.occurrenceId}`,
@@ -197,7 +210,6 @@ export function buildCandidateLevers(
       cost: Math.round(halfAmount * feeRate),
     });
 
-    // 100% full deferral
     levers.push({
       id: `defer-100-${occ.occurrenceId}`,
       targetKey: `bill:${occ.occurrenceId}`,
@@ -216,13 +228,17 @@ export function buildCandidateLevers(
     });
   }
 
-  // Keep reference to business unused warning clean if needed
-  void business;
   return levers;
 }
 
 /**
- * Computes itemized Cost of Doing Nothing benchmark for an unrescued forecast.
+ * Computes itemized Cost of Doing Nothing benchmark for an unrescued forecast,
+ * modeling 24% p.a. emergency bridge credit, ₹2,500 + 2% EMI bounce charges,
+ * and 18% p.a. + ₹50/day GST late penalties.
+ *
+ * @param forecast - Unrescued 60-day cash forecast.
+ * @param safetyBuffer - Business safety buffer threshold in INR.
+ * @returns Itemized penalty & bridge-credit cost breakdown.
  */
 export function computeDoingNothingCost(
   forecast: ForecastResult,
@@ -234,7 +250,11 @@ export function computeDoingNothingCost(
 
   const emergencyBridgeInterest =
     peakShortfall > 0
-      ? Math.round(peakShortfall * 0.24 * (Math.max(30, daysInDeficit) / 365))
+      ? Math.round(
+          peakShortfall *
+            EMERGENCY_BRIDGE_ANNUAL_RATE *
+            (Math.max(EMERGENCY_BRIDGE_MIN_DAYS, daysInDeficit) / 365)
+        )
       : 0;
 
   let emiBounceCharges = 0;
@@ -245,8 +265,8 @@ export function computeDoingNothingCost(
     }
     const pt = daily[occ.dayIndex];
     if (pt && pt.realisticBalance < 0) {
-      emiBounceCharges += 2500;
-      emiPenalInterest += Math.round(occ.amount * 0.02);
+      emiBounceCharges += EMI_BOUNCE_FLAT_FEE_INR;
+      emiPenalInterest += Math.round(occ.amount * EMI_PENAL_CHARGE_RATE);
     }
   }
 
@@ -267,14 +287,20 @@ export function computeDoingNothingCost(
         lateDays += 1;
       }
       lateDays = Math.max(1, lateDays);
-      gstLateInterest += Math.round(gst.netGstPayable * 0.18 * (lateDays / 365));
-      gstLateFee += lateDays * 50;
+      gstLateInterest += Math.round(
+        gst.netGstPayable * GST_LATE_ANNUAL_RATE * (lateDays / 365)
+      );
+      gstLateFee += lateDays * GST_LATE_DAILY_FEE_INR;
     }
   }
 
   const bufferErosionCost =
     peakShortfall === 0 && crunch.lowestRealisticPoint.balance < safetyBuffer
-      ? Math.round(crunch.maxBufferDeficit * 0.12 * (30 / 365))
+      ? Math.round(
+          crunch.maxBufferDeficit *
+            BUFFER_EROSION_ANNUAL_RATE *
+            (EMERGENCY_BRIDGE_MIN_DAYS / 365)
+        )
       : 0;
 
   const totalCost =
@@ -286,9 +312,9 @@ export function computeDoingNothingCost(
     bufferErosionCost;
 
   const assumptions = [
-    'Emergency short-term NBFC/working-capital bridge credit modeled at 24% p.a. (min 30-day lock-in) on peak deficit.',
-    'EMI bounce modeled at ₹2,500 cheque/NACH bounce fee + 2% penal charge when EMI due date falls in negative cash.',
-    'GST late settlement modeled at 18% p.a. statutory interest + ₹50/day late fee when 20th-of-month remittance hits negative cash.',
+    `Emergency short-term NBFC/working-capital bridge credit modeled at ${Math.round(EMERGENCY_BRIDGE_ANNUAL_RATE * 100)}% p.a. (min ${EMERGENCY_BRIDGE_MIN_DAYS}-day lock-in) on peak deficit.`,
+    `EMI bounce modeled at ₹${EMI_BOUNCE_FLAT_FEE_INR.toLocaleString('en-IN')} cheque/NACH bounce fee + ${Math.round(EMI_PENAL_CHARGE_RATE * 100)}% penal charge when EMI due date falls in negative cash.`,
+    `GST late settlement modeled at ${Math.round(GST_LATE_ANNUAL_RATE * 100)}% p.a. statutory interest + ₹${GST_LATE_DAILY_FEE_INR}/day late fee when 20th-of-month remittance hits negative cash.`,
   ];
 
   return {
@@ -306,6 +332,11 @@ export function computeDoingNothingCost(
 /**
  * Applies a concrete set of chosen levers onto the baseline forecast and returns
  * the full 61-day rescued projection and ROI summary.
+ *
+ * @param state - Complete business ledger state.
+ * @param baselineForecast - Unrescued 60-day cash forecast.
+ * @param chosenLevers - Concrete rescue levers to simulate.
+ * @returns Full post-rescue cash curve, cost comparison, and outcome status.
  */
 export function applyRescueLevers(
   state: LedgerState,
@@ -446,6 +477,10 @@ export function applyRescueLevers(
  * highest-impact candidate targets to find the cheapest combination of
  * early-payment discounts and supplier deferrals that restores the safety buffer
  * (or solvency if full buffer is unreachable).
+ *
+ * @param state - Complete business ledger state.
+ * @param baselineForecast - Unrescued 60-day cash forecast.
+ * @returns Optimal rescue plan result.
  */
 export function optimizeRescuePlan(
   state: LedgerState,
@@ -461,7 +496,6 @@ export function optimizeRescuePlan(
   const allLevers = buildCandidateLevers(state, baselineForecast);
   const troughDay = baselineForecast.crunch.lowestRealisticPoint.dayIndex;
 
-  // Group levers by targetKey (max 1 lever per invoice or bill occurrence)
   const grouped = new Map<string, RescueLever[]>();
   for (const lever of allLevers) {
     const existing = grouped.get(lever.targetKey) ?? [];
@@ -469,7 +503,6 @@ export function optimizeRescuePlan(
     grouped.set(lever.targetKey, existing);
   }
 
-  // Score each target by liquidity improvement inside [0, troughDay] or worst-deficit window
   const targetGroups: TargetGroup[] = [];
   for (const [targetKey, variants] of grouped.entries()) {
     let maxImpact = 0;
@@ -495,7 +528,6 @@ export function optimizeRescuePlan(
     }
   }
 
-  // Sort by highest impact-per-rupee-cost, cap to top 10 targets for <20ms runtime
   targetGroups.sort((a, b) => {
     const bestA = a.variants[0];
     const bestB = b.variants[0];
@@ -505,7 +537,7 @@ export function optimizeRescuePlan(
     if (costB === 0 && costA > 0) return 1;
     return b.impactScore / Math.max(1, costB) - a.impactScore / Math.max(1, costA);
   });
-  const topTargets = targetGroups.slice(0, 10);
+  const topTargets = targetGroups.slice(0, MAX_RESCUE_OPTIMIZER_TARGETS);
 
   if (topTargets.length === 0) {
     return applyRescueLevers(state, baselineForecast, []);
@@ -524,7 +556,6 @@ export function optimizeRescuePlan(
     })
   );
 
-  // Build baseline daily inflows-outflows array and balance array
   const baseBalances = new Float64Array(FORECAST_HORIZON_DAYS + 1);
   for (let i = 0; i <= FORECAST_HORIZON_DAYS; i += 1) {
     baseBalances[i] = baselineForecast.daily[i]?.realisticBalance ?? 0;
@@ -546,7 +577,6 @@ export function optimizeRescuePlan(
   };
 
   let visitedNodes = 0;
-  const MAX_NODES = 120_000;
 
   function evaluateCurrent(currentCost: number): void {
     let runningDelta = 0;
@@ -595,7 +625,7 @@ export function optimizeRescuePlan(
   }
 
   function dfs(idx: number, currentCost: number): void {
-    if (visitedNodes >= MAX_NODES) {
+    if (visitedNodes >= MAX_RESCUE_OPTIMIZER_NODES) {
       return;
     }
     if (bestBuffer !== null && currentCost > bestBuffer.cost) {
@@ -609,11 +639,9 @@ export function optimizeRescuePlan(
 
     const variants = compiledGroups[idx] ?? [];
 
-    // Option 0: skip this target first when exploring cheap solutions
     currentChoice[idx] = null;
     dfs(idx + 1, currentCost);
 
-    // Options 1..k: pick a variant
     for (const variant of variants) {
       const nextCost = currentCost + variant.lever.cost;
       if (bestBuffer !== null && nextCost > bestBuffer.cost) {
@@ -640,6 +668,11 @@ export function optimizeRescuePlan(
 /**
  * Resolves user manual lever selections (custom discount rates or 50%/100% splits)
  * against the forecast and applies them cleanly.
+ *
+ * @param state - Complete business ledger state.
+ * @param baselineForecast - Unrescued 60-day cash forecast.
+ * @param choices - User-selected manual rescue lever overrides.
+ * @returns Post-rescue simulation result for the manual mix.
  */
 export function applyManualRescueChoices(
   state: LedgerState,
@@ -671,18 +704,25 @@ export function applyManualRescueChoices(
     if (base.type === 'early_discount') {
       const rate = Math.max(
         0.5,
-        Math.min(25, choice.discountRatePercent ?? base.discountRatePercent ?? 1.5)
+        Math.min(
+          25,
+          choice.discountRatePercent ??
+            base.discountRatePercent ??
+            EARLY_DISCOUNT_TIER1_PERCENT
+        )
       );
       const matched =
         candidates.find((c) => c.discountRatePercent === rate) ?? base;
-      // Interpolate payment timing smoothly when custom discount rate is chosen
       const inv = state.invoices.find((i) => i.id === base.invoiceId);
       if (inv && rate !== matched.discountRatePercent) {
         const buyer = state.buyers.find((b) => b.id === inv.buyerId);
         const avgDelay = buyer ? buyer.avgDelayDays : 0;
         const factor = Math.min(0.95, Math.max(0.4, rate / 3));
         const pullDays = Math.max(7, Math.round(avgDelay * factor));
-        const minDate = addDays(baselineForecast.referenceDate, 2);
+        const minDate = addDays(
+          baselineForecast.referenceDate,
+          MIN_SAFE_RESCUE_DAY_INDEX
+        );
         const rawNew = addDays(base.originalDate, -pullDays);
         const newDate = rawNew < minDate ? minDate : rawNew;
         const newDayIndex = diffDays(baselineForecast.referenceDate, newDate);
@@ -702,7 +742,8 @@ export function applyManualRescueChoices(
     } else {
       const split = choice.splitPercent ?? 100;
       const matched =
-        candidates.find((c) => c.splitPercent === split) ?? candidates[candidates.length - 1];
+        candidates.find((c) => c.splitPercent === split) ??
+        candidates[candidates.length - 1];
       if (matched) {
         chosen.push(matched);
       }

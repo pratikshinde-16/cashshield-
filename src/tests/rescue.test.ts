@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runCashForecast } from '../engine/forecast.ts';
 import {
+  applyManualRescueChoices,
   buildCandidateLevers,
   computeDoingNothingCost,
   optimizeRescuePlan,
@@ -183,5 +184,86 @@ describe('Rescue Optimizer Engine', () => {
         breakdown.gstLateFee +
         breakdown.bufferErosionCost
     );
+  });
+
+  it('enforces non-deferrability across all four locked categories (payroll, rent, emi, tax)', () => {
+    const state = makeCrisisLedger();
+    state.bills.push(
+      {
+        id: 'BILL-RENT',
+        title: 'Factory Rent',
+        category: 'rent',
+        amount: 95000,
+        dueDate: '2026-12-10',
+        recurringMonthly: false,
+        isDeferrable: true,
+        maxDeferDays: 15,
+        deferralFeePercent: 0,
+      },
+      {
+        id: 'BILL-TAX',
+        title: 'TDS Remittance',
+        category: 'tax',
+        amount: 45000,
+        dueDate: '2026-12-07',
+        recurringMonthly: false,
+        isDeferrable: true,
+        maxDeferDays: 10,
+        deferralFeePercent: 0,
+      }
+    );
+
+    const forecast = runCashForecast(state);
+    const levers = buildCandidateLevers(state, forecast);
+    const deferredBillIds = new Set(
+      levers.filter((l) => l.type === 'defer_supplier').map((l) => l.billId)
+    );
+
+    expect(deferredBillIds.has('BILL-PAYROLL')).toBe(false);
+    expect(deferredBillIds.has('BILL-EMI')).toBe(false);
+    expect(deferredBillIds.has('BILL-RENT')).toBe(false);
+    expect(deferredBillIds.has('BILL-TAX')).toBe(false);
+    expect(deferredBillIds.has('BILL-SUPPLIER')).toBe(true);
+  });
+
+  it('handles negative starting balance with impossible rescue cleanly using partial fallback', () => {
+    const state = makeCrisisLedger();
+    state.business.startingCash = -300000;
+    state.invoices = [];
+    state.bills = [
+      {
+        id: 'B-PAY-NEG',
+        title: 'Payroll',
+        category: 'payroll',
+        amount: 100000,
+        dueDate: '2026-12-05',
+        recurringMonthly: false,
+        isDeferrable: false,
+        maxDeferDays: 0,
+        deferralFeePercent: 0,
+      },
+    ];
+
+    const forecast = runCashForecast(state);
+    const rescue = optimizeRescuePlan(state, forecast);
+    expect(rescue.outcome).toBe('partial');
+    expect(rescue.afterMinBalance).toBe(-400000);
+    expect(rescue.remainingShortfall).toBe(400000);
+    expect(rescue.remainingBufferGap).toBe(450000);
+  });
+
+  it('applies manual rescue overrides deterministically while ignoring disabled or non-deferrable targets', () => {
+    const state = makeCrisisLedger();
+    const forecast = runCashForecast(state);
+    const manual = applyManualRescueChoices(state, forecast, [
+      { targetKey: 'invoice:INV-101', enabled: true, discountRatePercent: 2.0 },
+      { targetKey: 'bill:BILL-PAYROLL', enabled: true, splitPercent: 100 },
+      { targetKey: 'bill:BILL-SUPPLIER', enabled: false, splitPercent: 50 },
+    ]);
+
+    expect(manual.actions).toHaveLength(1);
+    expect(manual.actions[0]?.invoiceId).toBe('INV-101');
+    expect(manual.costOfRescue).toBe(Math.round(354000 * 0.02));
+    expect(manual.afterMinBalance).toBeGreaterThanOrEqual(state.business.safetyBuffer);
   });
 });
