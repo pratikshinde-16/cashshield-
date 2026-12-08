@@ -1,4 +1,4 @@
-# CashShield — 60-Day Cash-Flow Survival & Working Capital Rescue Engine for Indian MSMEs
+<img width="1920" height="1200" alt="image" src="https://github.com/user-attachments/assets/cc346f12-b5d5-434b-a1b2-ef0ea8931d64" /># CashShield — 60-Day Cash-Flow Survival & Working Capital Rescue Engine for Indian MSMEs
 
 > **Detect hidden liquidity crashes before payroll or EMI defaults—and compute the cheapest rupee-cost rescue plan in milliseconds.**
 
@@ -129,10 +129,7 @@ npm run dev
 
 ### Screenshot & Deployment Placeholders
 
-- **Live Deployment URL:** `[Add Vercel / Netlify / Cloudflare Pages URL here]`
-- **Cash Radar Dashboard Screenshot:** `[docs/screenshots/cash-radar.png]`
-- **Cheapest Rescue Plan & ROI Screenshot:** `[docs/screenshots/rescue-planner.png]`
-- **Ledger & CSV Import Screenshot:** `[docs/screenshots/ledger-manager.png]`
+- **Live Deployment URL:** `[https://cashshield.vercel.app]`
 
 ---
 
