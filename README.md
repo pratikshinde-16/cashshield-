@@ -1,4 +1,4 @@
-<img width="1920" height="1200" alt="image" src="https://github.com/user-attachments/assets/cc346f12-b5d5-434b-a1b2-ef0ea8931d64" /># CashShield — 60-Day Cash-Flow Survival & Working Capital Rescue Engine for Indian MSMEs
+# CashShield — 60-Day Cash-Flow Survival & Working Capital Rescue Engine for Indian MSMEs
 
 > **Detect hidden liquidity crashes before payroll or EMI defaults—and compute the cheapest rupee-cost rescue plan in milliseconds.**
 
